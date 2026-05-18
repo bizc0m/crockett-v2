@@ -39,10 +39,12 @@ function windowOptions(overrides = {}) {
     backgroundColor: "#f6f4ee",
     titleBarStyle: process.platform === "darwin" ? "hidden" : "default",
     trafficLightPosition: { x: 18, y: 20 },
+    // Security: contextIsolation + sandbox provide defense-in-depth.
+    // Renderer code uses IPC only via preload for privileged operations.
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false
+      sandbox: true
     }
   };
   return {
@@ -204,6 +206,8 @@ ipcMain.handle("copy-text", async (_event, text) => {
 ipcMain.handle("open-new-window", async (_event, url) => {
   const normalized = normalizeExternalUrl(url);
   if (!normalized) return false;
+  // Secondary window displays external URLs in full-page mode.
+  // No preload/IPC needed since it only loads and displays content.
   const win = new BrowserWindow(windowOptions({
     width: 1180,
     height: 760,

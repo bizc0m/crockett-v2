@@ -72,7 +72,8 @@ const D = {
   workspaceIdByAppId: new Map(),
   tabById: new Map(),
   visibleWorkspaceApps: [],
-  visibleWorkspaceAppsKey: ""
+  visibleWorkspaceAppsKey: "",
+  _sidebarKey: "", _toolbarKey: "", _tabbarKey: "", _chromeKey: ""
 };
 
 // Platform class — used by CSS to handle macOS traffic lights
@@ -86,23 +87,22 @@ function loadState() {
   } catch { return migrate(STARTER); }
 }
 
-function rebuildDerived() {
-  D.appById.clear();
-  D.workspaceById.clear();
-  D.workspaceIdByAppId.clear();
+function rebuildTabs() {
   D.tabById.clear();
+  Object.values(S.tabsByApp || {}).forEach((tabs) => {
+    tabs.forEach((tab) => D.tabById.set(tab.id, tab));
+  });
+}
 
+function rebuildWorkspaceApps() {
+  D.appById.clear();
+  D.workspaceIdByAppId.clear();
   S.workspaces.forEach((workspace) => {
-    D.workspaceById.set(workspace.id, workspace);
     (S.appsByWorkspace[workspace.id] || []).forEach((app) => {
       D.appById.set(app.id, app);
       D.workspaceIdByAppId.set(app.id, workspace.id);
     });
   });
-  Object.values(S.tabsByApp || {}).forEach((tabs) => {
-    tabs.forEach((tab) => D.tabById.set(tab.id, tab));
-  });
-
   const visibleKey = JSON.stringify({
     showHiddenApps: S.showHiddenApps,
     hideCachableApps: S.hideCachableApps,
@@ -122,12 +122,25 @@ function rebuildDerived() {
   }
 }
 
-function save() {
-  rebuildDerived();
+function rebuildAll() {
+  D.workspaceById.clear();
+  S.workspaces.forEach((workspace) => {
+    D.workspaceById.set(workspace.id, workspace);
+  });
+  rebuildWorkspaceApps();
+  rebuildTabs();
+}
+
+function rebuildDerived() { rebuildAll(); }
+
+function save(what = "all") {
+  if (what === "all") rebuildAll();
+  else if (what === "apps") rebuildWorkspaceApps();
+  else if (what === "tabs") rebuildTabs();
   localStorage.setItem("crokETT.state", JSON.stringify(S));
 }
 
-function commit() { save(); render(); }
+function commit(what = "all") { save(what); render(); }
 
 function migrate(raw) {
   const s = structuredClone(raw);
@@ -203,6 +216,8 @@ rebuildDerived();
 
 // ── HELPERS ──────────────────────────────────────────────────────────────────
 
+const _faviconCache = new Map();
+
 function esc(v) {
   return String(v ?? "").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;");
 }
@@ -216,8 +231,42 @@ function normUrl(v) {
   return `https://www.google.com/search?q=${encodeURIComponent(t)}`;
 }
 function hostname(url) { try { return new URL(normUrl(url)).hostname; } catch { return ""; } }
-function favicon(url) { const d = hostname(url); return d ? `https://www.google.com/s2/favicons?domain=${encodeURIComponent(d)}&sz=64` : ""; }
+function favicon(url) {
+  if (_faviconCache.has(url)) return _faviconCache.get(url);
+  const d = hostname(url);
+  const result = d ? `https://www.google.com/s2/favicons?domain=${encodeURIComponent(d)}&sz=64` : "";
+  _faviconCache.set(url, result);
+  return result;
+}
 function initials(name) { return String(name).split(/\s+/).map(p => p[0]).join("").slice(0,2).toUpperCase(); }
+function renderIconHtml(iconImage, url, name, color, size = "") {
+  const icon = iconImage || (url ? favicon(url) : "");
+  const style = `background:${esc(color || "var(--bg-tertiary)")}${size ? `;width:${size}px;height:${size}px` : ""}`;
+  return `<div class="app-icon" style="${style}">${icon ? `<img src="${esc(icon)}" alt="" />` : esc(initials(name))}</div>`;
+}
+function adjacentWorkspaceId(currentId, dir) {
+  const ws = S.workspaces;
+  const i = ws.findIndex(w => w.id === currentId);
+  return i < 0 ? currentId : ws[(i + dir + ws.length) % ws.length].id;
+}
+function menuWrapper(x, y, content, classes = "") {
+  return `<div class="context-menu${classes ? ` ${classes}` : ""}" style="left:${x}px;top:${y}px">${content}</div>`;
+}
+function computeChromeKey() {
+  return `${S.density}|${S.skin}|${JSON.stringify(S.customSkin)}|${S.fontScale}|${S.groupIconSize}|${S.appIconSize}|${S.uiFont}`;
+}
+function computeSidebarKey() {
+  return `${S.activeWorkspaceId}|${S.showHiddenApps}|${S.hideCachableApps}|${S.workspaces.map(g => `${g.id}:${g.collapsed}:${(S.appsByWorkspace[g.id]||[]).map(a => `${a.id}:${a.notificationCount}:${a.hidden}:${a.cachable}`).join(",")}`).join(";")}`;
+}
+function computeToolbarKey() {
+  const app = activeApp();
+  return `${S.activeWorkspaceId}|${app?.id}|${S.maskUrl}|${app?.maskUrl}|${S.splitView}|${S.splitLeftAppId}|${S.splitRightAppId}|${S.splitOrientation}`;
+}
+function computeTabbarKey() {
+  const app = activeApp();
+  const tabs = app ? visibleTabs(app.id) : [];
+  return `${app?.id}|${ui.activeTabId}|${S.secretsHidden}|${tabs.map(t => `${t.id}:${t.pinned}:${t.muted}:${t.secret}`).join(",")}`;
+}
 
 // ── QUERIES ───────────────────────────────────────────────────────────────────
 
@@ -305,6 +354,8 @@ function selectWorkspace(id) {
 function selectApp(appId, workspaceId) {
   if (workspaceId) S.activeWorkspaceId = workspaceId;
   S.activeAppByWorkspace[S.activeWorkspaceId] = appId;
+  // In split view, selecting an app always moves it to the left pane.
+  // This ensures the selected app is visible and active.
   if (S.splitView) S.splitLeftAppId = appId;
   ui.activeTabId = visibleTabs(appId)[0]?.id || null;
   ui.menu = null;
@@ -658,6 +709,10 @@ function renderQuickSwitcher() {
 // ── RENDER ────────────────────────────────────────────────────────────────────
 
 function applyChrome() {
+  const chromeKey = computeChromeKey();
+  if (chromeKey === D._chromeKey) return; // No change, skip
+  D._chromeKey = chromeKey;
+
   document.body.className = `density-${S.density} skin-${S.skin}`;
   const skin = S.skin === "custom" ? S.customSkin : null;
   document.body.style.setProperty("--custom-cream",   skin?.cream   || "");
@@ -700,49 +755,53 @@ function render() {
   // Update shell class
   root.querySelector("main").className = shellCls;
 
-  // Update sidebar
-  root.querySelector(".app-sidebar").innerHTML = `
-    <section class="sidebar-section">
-      ${S.workspaces.map((g, gi) => {
-        const gApps = (S.appsByWorkspace[g.id] || []).filter(a => (S.showHiddenApps || !a.hidden) && (!S.hideCachableApps || !a.cachable));
-        const col = Boolean(g.collapsed);
-        const isActive = g.id === ws.id;
-        const bgStyle = g.backgroundColor && g.backgroundColor !== "transparent" ? `background-color:${esc(g.backgroundColor)}` : "";
-        return `
-          <div class="unified-group" data-ws-drop="${esc(g.id)}" style="${bgStyle}">
-            <div class="unified-group-row${isActive?" active":""}" data-ws="${esc(g.id)}">
-              <span class="outliner-toggle">${col?"▸":"▾"}</span>
-              <div class="unified-group-title">
-                ${g.iconImage?`<img src="${esc(g.iconImage)}" alt="" />`:`<span class="group-glyph">${esc(g.icon||"")}</span>`}
-                <span>${esc(g.name)}</span>
-                ${gApps.length?`<small style="color:var(--text-tertiary); font-weight:500; font-size:10px; margin-left:auto">${gApps.length}</small>`:""}
+  // Update sidebar (memoized by key)
+  const sidebarKey = computeSidebarKey();
+  if (sidebarKey !== D._sidebarKey) {
+    D._sidebarKey = sidebarKey;
+    root.querySelector(".app-sidebar").innerHTML = `
+      <section class="sidebar-section">
+        ${S.workspaces.map((g, gi) => {
+          const gApps = (S.appsByWorkspace[g.id] || []).filter(a => (S.showHiddenApps || !a.hidden) && (!S.hideCachableApps || !a.cachable));
+          const col = Boolean(g.collapsed);
+          const isActive = g.id === ws.id;
+          const bgStyle = g.backgroundColor && g.backgroundColor !== "transparent" ? `background-color:${esc(g.backgroundColor)}` : "";
+          return `
+            <div class="unified-group" data-ws-drop="${esc(g.id)}" style="${bgStyle}">
+              <div class="unified-group-row${isActive?" active":""}" data-ws="${esc(g.id)}">
+                <span class="outliner-toggle">${col?"▸":"▾"}</span>
+                <div class="unified-group-title">
+                  ${g.iconImage?`<img src="${esc(g.iconImage)}" alt="" />`:`<span class="group-glyph">${esc(g.icon||"")}</span>`}
+                  <span>${esc(g.name)}</span>
+                  ${gApps.length?`<small style="color:var(--text-tertiary); font-weight:500; font-size:10px; margin-left:auto">${gApps.length}</small>`:""}
+                </div>
+                <button class="group-menu-btn" data-group-menu-btn="${esc(g.id)}">⋮</button>
               </div>
-              <button class="group-menu-btn" data-group-menu-btn="${esc(g.id)}">⋮</button>
-            </div>
-            <div class="app-list"${col?" hidden":""}>
-              ${gApps.map(a => {
-                const icon = a.iconImage || favicon(a.url);
-                const isAppActive = isActive && app?.id === a.id;
-                const isClone = Boolean(a.partitionKey && a.partitionKey !== a.id);
-                const appBgStyle = a.backgroundColor && a.backgroundColor !== "transparent" ? `background-color:${esc(a.backgroundColor)}` : "";
-                return `
-                  <button class="app-button${isAppActive?" active":""}${a.hidden?" hidden-app":""}" draggable="true" data-ws-app="${esc(g.id)}:${esc(a.id)}" style="${appBgStyle}">
-                    <span class="app-icon" style="background:${esc(a.color)}">${icon?`<img src="${esc(icon)}" alt="" />`:`${esc(initials(a.name))}`}</span>
-                    <span class="app-name">${esc(a.name)}</span>
-                    ${isClone?`<span class="clone-badge" title="Clone">⊕</span>`:""}
-                    ${badge(a)}
-                  </button>`;
-              }).join("")}
-            </div>
-          </div>`;
-      }).join("")}
-    </section>
-    <div class="cookie-footer">
-      <button data-add-ws>+ Groupe</button>
-      <button data-open-add>+ App</button>
-      <button data-toggle-cachable>${S.hideCachableApps?"Afficher":"Masquer"}</button>
-      <button data-open-settings="general">Réglages</button>
-    </div>`;
+              <div class="app-list"${col?" hidden":""}>
+                ${gApps.map(a => {
+                  const icon = a.iconImage || favicon(a.url);
+                  const isAppActive = isActive && app?.id === a.id;
+                  const isClone = Boolean(a.partitionKey && a.partitionKey !== a.id);
+                  const appBgStyle = a.backgroundColor && a.backgroundColor !== "transparent" ? `background-color:${esc(a.backgroundColor)}` : "";
+                  return `
+                    <button class="app-button${isAppActive?" active":""}${a.hidden?" hidden-app":""}" draggable="true" data-ws-app="${esc(g.id)}:${esc(a.id)}" style="${appBgStyle}">
+                      <span class="app-icon" style="background:${esc(a.color)}">${icon?`<img src="${esc(icon)}" alt="" />`:`${esc(initials(a.name))}`}</span>
+                      <span class="app-name">${esc(a.name)}</span>
+                      ${isClone?`<span class="clone-badge" title="Clone">⊕</span>`:""}
+                      ${badge(a)}
+                    </button>`;
+                }).join("")}
+              </div>
+            </div>`;
+        }).join("")}
+      </section>
+      <div class="cookie-footer">
+        <button data-add-ws>+ Groupe</button>
+        <button data-open-add>+ App</button>
+        <button data-toggle-cachable>${S.hideCachableApps?"Afficher":"Masquer"}</button>
+        <button data-open-settings="general">Réglages</button>
+      </div>`;
+  }
 
   // Update toolbar
   root.querySelector(".toolbar").innerHTML = `
@@ -1442,8 +1501,8 @@ function onClick(e) {
     const wid = ui.menu.workspaceId;
     ui.menu = null;
     if (act === "properties") { ui.propertiesWorkspaceId = wid; render(); }
-    if (act === "previous")   { const i=S.workspaces.findIndex(w=>w.id===S.activeWorkspaceId); selectWorkspace(S.workspaces[(i-1+S.workspaces.length)%S.workspaces.length].id); }
-    if (act === "next")       { const i=S.workspaces.findIndex(w=>w.id===S.activeWorkspaceId); selectWorkspace(S.workspaces[(i+1)%S.workspaces.length].id); }
+    if (act === "previous")   { selectWorkspace(adjacentWorkspaceId(S.activeWorkspaceId, -1)); }
+    if (act === "next")       { selectWorkspace(adjacentWorkspaceId(S.activeWorkspaceId, 1)); }
     return;
   }
 
@@ -1470,8 +1529,8 @@ function onClick(e) {
     if (act === "clear-count")  { if(app){app.notificationCount=0;commit();} }
     if (act === "delete")       app && deleteApp(app.id);
     if (act === "ws-properties"){ ui.propertiesWorkspaceId = activeWorkspace()?.id; render(); }
-    if (act === "ws-previous")  { const ws=S.workspaces; const i=ws.findIndex(w=>w.id===S.activeWorkspaceId); selectWorkspace(ws[(i-1+ws.length)%ws.length].id); }
-    if (act === "ws-next")      { const ws=S.workspaces; const i=ws.findIndex(w=>w.id===S.activeWorkspaceId); selectWorkspace(ws[(i+1)%ws.length].id); }
+    if (act === "ws-previous")  { selectWorkspace(adjacentWorkspaceId(S.activeWorkspaceId, -1)); }
+    if (act === "ws-next")      { selectWorkspace(adjacentWorkspaceId(S.activeWorkspaceId, 1)); }
     if (!["share","secret","hide-secrets","mask-url","external","properties","duplicate","notifications","hidden","clear-count","delete","ws-properties","ws-previous","ws-next"].includes(act)) render();
     return;
   }
@@ -1694,8 +1753,8 @@ function onKeyDown(e) {
   if (mod) {
     const n = Number(e.key);
     if (n >= 1 && n <= 9 && S.workspaces[n-1]) { e.preventDefault(); selectWorkspace(S.workspaces[n-1].id); return; }
-    if (e.key === "ArrowLeft"  && e.altKey) { e.preventDefault(); const i=S.workspaces.findIndex(w=>w.id===S.activeWorkspaceId); selectWorkspace(S.workspaces[(i-1+S.workspaces.length)%S.workspaces.length].id); return; }
-    if (e.key === "ArrowRight" && e.altKey) { e.preventDefault(); const i=S.workspaces.findIndex(w=>w.id===S.activeWorkspaceId); selectWorkspace(S.workspaces[(i+1)%S.workspaces.length].id); return; }
+    if (e.key === "ArrowLeft"  && e.altKey) { e.preventDefault(); selectWorkspace(adjacentWorkspaceId(S.activeWorkspaceId, -1)); return; }
+    if (e.key === "ArrowRight" && e.altKey) { e.preventDefault(); selectWorkspace(adjacentWorkspaceId(S.activeWorkspaceId, 1)); return; }
     if (e.shiftKey && e.key === "H")        { toggleSecretsHidden(); return; }
     if (e.key === "t")                      { e.preventDefault(); createTab(); return; }
     if (e.key === "w")                      { e.preventDefault(); const t=activeTab(); if(t) doCloseTab(t.id); return; }
