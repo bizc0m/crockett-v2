@@ -780,7 +780,7 @@ function render() {
               <div class="app-list"${col?" hidden":""}>
                 ${gApps.map(a => {
                   const icon = a.iconImage || favicon(a.url);
-                  const isAppActive = isActive && app?.id === a.id;
+                  const isAppActive = isActive && S.activeAppByWorkspace[g.id] === a.id;
                   const isClone = Boolean(a.partitionKey && a.partitionKey !== a.id);
                   const appBgStyle = a.backgroundColor && a.backgroundColor !== "transparent" ? `background-color:${esc(a.backgroundColor)}` : "";
                   return `
@@ -1753,6 +1753,7 @@ function onKeyDown(e) {
   if (mod) {
     const n = Number(e.key);
     if (n >= 1 && n <= 9 && S.workspaces[n-1]) { e.preventDefault(); selectWorkspace(S.workspaces[n-1].id); return; }
+    if (e.shiftKey && n >= 1 && n <= 9) { e.preventDefault(); const apps = visibleApps(); if (apps[n-1]) selectApp(apps[n-1].id); return; }
     if (e.key === "ArrowLeft"  && e.altKey) { e.preventDefault(); selectWorkspace(adjacentWorkspaceId(S.activeWorkspaceId, -1)); return; }
     if (e.key === "ArrowRight" && e.altKey) { e.preventDefault(); selectWorkspace(adjacentWorkspaceId(S.activeWorkspaceId, 1)); return; }
     if (e.shiftKey && e.key === "H")        { toggleSecretsHidden(); return; }

@@ -38,7 +38,7 @@ function windowOptions(overrides = {}) {
     title: "CrokETT",
     backgroundColor: "#f6f4ee",
     titleBarStyle: process.platform === "darwin" ? "hidden" : "default",
-    trafficLightPosition: { x: 18, y: 20 },
+    trafficLightPosition: { x: 18, y: 28 },
     // Security: contextIsolation + sandbox provide defense-in-depth.
     // Renderer code uses IPC only via preload for privileged operations.
     webPreferences: {
